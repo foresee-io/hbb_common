@@ -1,6 +1,6 @@
 use crate::{bail, bytes_codec::BytesCodec, ResultType, config::Socks5Server, proxy::Proxy};
 use anyhow::Context as AnyhowCtx;
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 use futures::{SinkExt, StreamExt};
 use protobuf::Message;
 use sodiumoxide::crypto::{
@@ -393,15 +393,15 @@ impl Encrypt {
             return Ok(());
         }
         self.2 += 1;
-        let nonce = FramedStream::get_nonce(self.2);
-        match secretbox::open(bytes, &nonce, self.3.as_ref().unwrap_or(&self.0)) {
-            Ok(res) => {
-                bytes.clear();
-                bytes.put_slice(&res);
-                Ok(())
-            }
-            Err(()) => Err(Error::new(ErrorKind::Other, "decryption error")),
+        if bytes.len() < secretbox::MACBYTES {
+            return Err(Error::new(ErrorKind::Other, "decryption error"));
         }
+        let nonce = FramedStream::get_nonce(self.2);
+        let tag = secretbox::Tag::from_slice(&bytes[..secretbox::MACBYTES])
+            .ok_or_else(|| Error::new(ErrorKind::Other, "decryption error"))?;
+        bytes.advance(secretbox::MACBYTES);
+        secretbox::open_detached(bytes.as_mut(), &tag, &nonce, self.3.as_ref().unwrap_or(&self.0))
+            .map_err(|()| Error::new(ErrorKind::Other, "decryption error"))
     }
 
     pub fn enc(&mut self, data: &[u8]) -> Vec<u8> {
